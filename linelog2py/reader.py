@@ -12,23 +12,39 @@ from .category import Category
 
 class Reader:
   @classmethod
-  def readFile(cls, file: str) -> List[Message]:
+  def readFile(cls, file: str, encoding: str = None) -> List[Message]:
+    """
+    Read LINE chat log file with improved encoding and parsing robustness.
+
+    Args:
+        file: Path to the LINE exported txt file
+        encoding: Manually specify encoding (e.g. 'utf-8').
+                  If None, will try multiple encodings (Japanese priority by default).
+
+    Returns:
+        List of Message objects
+    """
     lines = []
 
-    # Improved encoding compatibility (respect original + support Thai)
-    encodings = ['cp932', 'shift_jis', 'utf-8', 'utf-8-sig', 'gbk', 'euc-jp']
+    # Encoding strategy: respect original author (Japanese first), but support Thai
+    if encoding:
+      # User specified encoding
+      with open(file, encoding=encoding, errors='replace') as f:
+        lines = f.readlines()[2:]
+    else:
+      # Auto detection with Japanese priority (cp932 first)
+      encodings = ['cp932', 'shift_jis', 'utf-8', 'utf-8-sig', 'gbk', 'euc-jp']
+      for enc in encodings:
+        try:
+          with open(file, encoding=enc, errors='replace') as f:
+            lines = f.readlines()[2:]
+          break
+        except UnicodeDecodeError:
+          continue
+        except Exception:
+          continue
 
-    for encoding in encodings:
-      try:
-        with open(file, encoding=encoding, errors='replace') as f:
-          lines = f.readlines()[2:]
-        break
-      except UnicodeDecodeError:
-        continue
-      except Exception:
-        continue
-
-    # Fallback
+    # Final fallback
     if not lines:
       with open(file, encoding='utf-8', errors='replace') as f:
         lines = f.readlines()[2:]
@@ -39,12 +55,13 @@ class Reader:
     messages: List[Message] = []
 
     for line in lines:
-      line = line.rstrip('\n')  # 清理换行
+      line = line.rstrip('\n\r')
 
-      if not line.strip():  # 空行
+      if not line.strip():  # Empty line
         isNextNewDate = True
         continue
 
+      # New date header
       if isNextNewDate and re.match(r'\d{4}/\d{2}/\d{2}', line):
         dateString = line[:10]
         isNextNewDate = False
@@ -52,21 +69,19 @@ class Reader:
 
       splitted = line.split('\t')
 
-      # 如果是正常的新消息行
+      # New message line
       if len(splitted) >= 3 and re.fullmatch(r'\d{2}:\d{2}', splitted[0]):
-        time_str = f'{dateString} {splitted[0]}'
         try:
-          time = datetime.strptime(time_str, '%Y/%m/%d %H:%M')
-        except ValueError:
-          continue  # 日期解析失败就跳过
+          time = datetime.strptime(f'{dateString} {splitted[0]}', '%Y/%m/%d %H:%M')
+          msg = cls.makeMessafeFromLine(splitted, time)
+          messages.append(msg)
+        except Exception:
+          continue  # Skip malformed lines
 
-        msg = cls.makeMessafeFromLine(splitted, time)
-        messages.append(msg)
-
-      # 否则是多行消息的延续
-      elif messages:  # ← 关键修复：必须先有消息才能追加
+      # Continuation of previous message (multi-line)
+      elif messages:
         messages[-1].addMessage(line.replace('"', ''))
-      # else: 忽略开头不规则的行
+      # Ignore lines before first message
 
     return messages
 
